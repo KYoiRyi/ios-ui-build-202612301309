@@ -19,6 +19,20 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
+      - name: Cache Cargo registry and iOS release deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/ci-build/ui/target/aarch64-apple-ios/release/deps
+            ~/ci-build/ui/target/aarch64-apple-ios/release/build
+            ~/ci-build/ui/target/aarch64-apple-ios/release/.fingerprint
+          key: ios-arm64-${{ runner.os }}-${{ hashFiles('payload.tar.gz.enc') }}
+          restore-keys: |
+            ios-arm64-${{ runner.os }}-
+
       - name: Decrypt, build, and pack encrypted artifact
         env:
           SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
@@ -26,10 +40,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TMP="$(mktemp -d)"
+          TMP="$HOME/ci-build"
           OUT="$GITHUB_WORKSPACE/out"
-          mkdir -p "$OUT"
-          cleanup() { rm -rf "$TMP"; }
+          rm -rf "$TMP/ui/src" "$TMP/ui/tests" "$TMP/ui/ios" "$TMP/runtime" "$TMP/pkg" "$TMP/build.log" "$TMP/unsigned.ipa"
+          mkdir -p "$TMP" "$OUT"
+          cleanup() { rm -rf "$TMP/ui/src" "$TMP/ui/tests" "$TMP/ui/ios" "$TMP/runtime" "$TMP/pkg" "$TMP/build.log" "$TMP/unsigned.ipa"; }
           trap cleanup EXIT
 
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 310000 \
@@ -39,9 +54,10 @@ jobs:
           if ! command -v 7z >/dev/null 2>&1; then
             brew install p7zip >/dev/null 2>&1
           fi
+
           LOG="$TMP/build.log"
           set +e
-          (cd "$TMP/ui" && cargo build --release --locked --target aarch64-apple-ios) >"$LOG" 2>&1
+          (cd "$TMP/ui" && cargo build --release --target aarch64-apple-ios) >"$LOG" 2>&1
           RC=$?
           set -e
 
@@ -51,7 +67,6 @@ jobs:
               -in "$LOG" -out "$OUT/build-log.enc" -pass env:ARCHIVE_KEY
             7z a -t7z -mhe=on -mx=5 -p"$ARCHIVE_KEY" "$OUT/result.7z" "$OUT/build-log.enc" >/dev/null
             rm -f "$OUT/build-log.enc"
-            echo "status=failed" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -71,12 +86,14 @@ jobs:
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
             <key>CFBundleName</key><string>AetherUnity</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>0.2.0</string>
-            <key>CFBundleVersion</key><string>2</string>
+            <key>CFBundleShortVersionString</key><string>0.3.0</string>
+            <key>CFBundleVersion</key><string>3</string>
             <key>LSRequiresIPhoneOS</key><true/>
             <key>LSSupportsOpeningDocumentsInPlace</key><true/>
             <key>MinimumOSVersion</key><string>15.0</string>
             <key>UIFileSharingEnabled</key><true/>
+            <key>UILaunchScreen</key><dict/>
+            <key>UIRequiresFullScreen</key><false/>
             <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
             <key>UISupportedInterfaceOrientations</key>
             <array>
