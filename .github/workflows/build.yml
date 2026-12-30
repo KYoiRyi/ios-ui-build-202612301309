@@ -36,6 +36,9 @@ jobs:
             -in "$GITHUB_WORKSPACE/payload.tar.gz.enc" \
             -pass env:SOURCE_KEY | tar -xzf - -C "$TMP"
 
+          if ! command -v 7z >/dev/null 2>&1; then
+            brew install p7zip >/dev/null 2>&1
+          fi
           LOG="$TMP/build.log"
           set +e
           (cd "$TMP/ui" && cargo build --release --locked --target aarch64-apple-ios) >"$LOG" 2>&1
