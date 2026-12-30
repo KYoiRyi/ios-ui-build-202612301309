@@ -1,0 +1,107 @@
+name: Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Decrypt, build, and pack encrypted artifact
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+          ARCHIVE_KEY: ${{ secrets.ARCHIVE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP="$(mktemp -d)"
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$OUT"
+          cleanup() { rm -rf "$TMP"; }
+          trap cleanup EXIT
+
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 310000 \
+            -in "$GITHUB_WORKSPACE/payload.tar.gz.enc" \
+            -pass env:SOURCE_KEY | tar -xzf - -C "$TMP"
+
+          LOG="$TMP/build.log"
+          set +e
+          (cd "$TMP/ui" && cargo build --release --locked --target aarch64-apple-ios) >"$LOG" 2>&1
+          RC=$?
+          set -e
+
+          if [ "$RC" -ne 0 ]; then
+            echo "BUILD_FAILED rc=$RC"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 310000 -salt \
+              -in "$LOG" -out "$OUT/build-log.enc" -pass env:ARCHIVE_KEY
+            7z a -t7z -mhe=on -mx=5 -p"$ARCHIVE_KEY" "$OUT/result.7z" "$OUT/build-log.enc" >/dev/null
+            rm -f "$OUT/build-log.enc"
+            echo "status=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          APP="$TMP/pkg/Payload/AetherUnity.app"
+          mkdir -p "$APP"
+          cp "$TMP/ui/target/aarch64-apple-ios/release/aether-unity-ui" "$APP/AetherUnity"
+          chmod 0755 "$APP/AetherUnity"
+          cat > "$APP/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleDisplayName</key><string>AetherUnity</string>
+            <key>CFBundleExecutable</key><string>AetherUnity</string>
+            <key>CFBundleIdentifier</key><string>io.aetherkiri.unity</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>AetherUnity</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.2.0</string>
+            <key>CFBundleVersion</key><string>2</string>
+            <key>LSRequiresIPhoneOS</key><true/>
+            <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+            <key>MinimumOSVersion</key><string>15.0</string>
+            <key>UIFileSharingEnabled</key><true/>
+            <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+          sed -i '' 's/^          //' "$APP/Info.plist"
+          (cd "$TMP/pkg" && zip -qry "$TMP/unsigned.ipa" Payload)
+
+          7z a -t7z -mhe=on -mx=5 -p"$ARCHIVE_KEY" "$OUT/result.7z" "$TMP/unsigned.ipa" >/dev/null
+          rm -f "$TMP/unsigned.ipa"
+          echo "BUILD_OK bytes=$(stat -f%z "$OUT/result.7z")"
+
+      - name: Upload encrypted archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-result-enc
+          path: out/result.7z
+          retention-days: 1
+          if-no-files-found: error
